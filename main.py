@@ -1,8 +1,6 @@
-"""
-Core application state and background tasks.
-Integrates the synthetic data simulator and the monitoring agent directly into 
-the FastAPI service so the deployed Cloud Run instance is completely self-contained.
-"""
+# Core application state and background tasks.
+# Integrates the synthetic data simulator and the monitoring agent directly into
+# the FastAPI service so the deployed Cloud Run instance is completely self-contained.
 
 import os
 from contextlib import asynccontextmanager
@@ -10,7 +8,7 @@ from contextlib import asynccontextmanager
 from dotenv import load_dotenv
 
 import asyncio
-
+import hmac
 from fastapi import FastAPI, Request, HTTPException
 from fastapi.staticfiles import StaticFiles
 from fastapi.middleware.cors import CORSMiddleware
@@ -63,6 +61,7 @@ async def get_status():
         "severity": shared_state.state.last_severity,
         "summary": shared_state.state.last_summary,
         "message": shared_state.state.last_message,
+        "audio_url": shared_state.state.audio_url,
         "last_check": shared_state.state.last_check,
     }
 
@@ -81,6 +80,12 @@ async def trigger_incident(request: Request):
 background_tasks = set()
 @app.post("/api/grafana-webhook")
 async def grafana_webhook(request: Request):
+    if GRAFANA_WEBHOOK_SECRET:
+        auth_header = request.headers.get("Authorization", "")
+        expected = f"Bearer {GRAFANA_WEBHOOK_SECRET}"
+        if not hmac.compare_digest(auth_header, expected):
+            raise HTTPException(status_code=401, detail="Invalid webhook secret")
+
     payload = await request.json()
     task = asyncio.create_task(shared_state.handle_webhook_alert(payload))
     background_tasks.add(task)

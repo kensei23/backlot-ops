@@ -1,11 +1,9 @@
-"""
-Synthetic render-farm / encode-pipeline data generator for Backlot Ops.
-
-Simulates a media studio's infrastructure and continuously pushes
-realistic metrics and logs to Grafana Cloud, so the agent has real data
-to work with instead of an empty account. Runs as a standalone background
-process - leave it running while the agent is in use. Ctrl+C to stop.
-"""
+# Synthetic render-farm / encode-pipeline data generator for Backlot Ops.
+#
+# Simulates a media studio's infrastructure and continuously pushes
+# realistic metrics and logs to Grafana Cloud, so the agent has real data
+# to work with instead of an empty account. Runs as a standalone background
+# process - leave it running while the agent is in use. Ctrl+C to stop.
 
 import os
 import time
@@ -51,10 +49,8 @@ incident_ticks_remaining = 0
 
 
 def send_metrics():
-    """Push current state as metrics using Influx Line Protocol: one line
-    per measurement, formatted as
-    measurement,tag=value field1=val1,field2=val2 timestamp_ns
-    """
+    # Push current state as metrics using Influx Line Protocol: one line per measurement, formatted as
+    # measurement,tag=value field1=val1,field2=val2 timestamp_ns
     timestamp_ns = int(time.time() * 1_000_000_000)
 
     lines = [
@@ -84,9 +80,8 @@ def send_metrics():
 
 
 def send_log(level: str, message: str):
-    """Push a single log line to Loki. Expects a list of streams, each
-    with labels (job/level) and [timestamp_ns, message] pairs.
-    """
+    # Push a single log line to Loki. Expects a list of streams, each
+    # with labels (job/level) and [timestamp_ns, message] pairs.
     timestamp_ns = str(int(time.time() * 1_000_000_000))
 
     payload = {
@@ -111,10 +106,9 @@ def send_log(level: str, message: str):
 
 
 def sleep_and_check_for_trigger(seconds: float):
-    """Sleep in small steps, checking for a keypress the whole time, so a
-    manually triggered incident takes effect almost immediately instead
-    of waiting for the next scheduled tick.
-    """
+    # Sleep in small steps, checking for a keypress the whole time, so a
+    # manually triggered incident takes effect almost immediately instead
+    # of waiting for the next scheduled tick.
     global incident_active, incident_ticks_remaining
     end_time = time.time() + seconds
     while time.time() < end_time:
@@ -129,9 +123,8 @@ def sleep_and_check_for_trigger(seconds: float):
 
 
 def tick():
-    """One simulated moment in time: update state, decide if anything
-    interesting happened, and push metrics and logs for it.
-    """
+    # One simulated moment in time: update state, decide if anything
+    # interesting happened, and push metrics and logs for it.
     global incident_active, incident_ticks_remaining
 
     if RANDOM_INCIDENTS_ENABLED and not incident_active and random.random() < 0.05:  # ~5% chance per tick

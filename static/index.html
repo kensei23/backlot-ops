@@ -130,6 +130,30 @@
     margin-top: 0.75rem;
   }
 
+  /* --- Audio briefing bar --- */
+  .audio-briefing {
+    display: none;
+    margin-top: 1rem;
+    padding-top: 0.85rem;
+    border-top: 1px solid var(--panel-border);
+  }
+
+  .audio-briefing .audio-label {
+    font-family: var(--mono);
+    font-size: 11px;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--amber);
+    margin-bottom: 0.5rem;
+  }
+
+  .audio-briefing audio {
+    width: 100%;
+    height: 34px;
+    border-radius: 6px;
+    color-scheme: dark;
+  }
+
   /* --- Control switch --- */
   .control-row {
     display: flex;
@@ -191,53 +215,53 @@
   }
 
   .severity-row {
-  display: none;
-  align-items: center;
-  margin-bottom: 0.75rem;
-}
+    display: none;
+    align-items: center;
+    margin-bottom: 0.75rem;
+  }
 
-.severity-badge {
-  font-family: var(--mono);
-  font-size: 11px;
-  font-weight: 700;
-  letter-spacing: 0.05em;
-  text-transform: uppercase;
-  padding: 0.25rem 0.65rem;
-  border-radius: 999px;
-  border: 1px solid transparent;
-}
+  .severity-badge {
+    font-family: var(--mono);
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    padding: 0.25rem 0.65rem;
+    border-radius: 999px;
+    border: 1px solid transparent;
+  }
 
-.severity-badge.sev-low {
-  color: var(--teal);
-  background: rgba(29, 158, 117, 0.12);
-  border-color: var(--teal-dim);
-}
+  .severity-badge.sev-low {
+    color: var(--teal);
+    background: rgba(29, 158, 117, 0.12);
+    border-color: var(--teal-dim);
+  }
 
-.severity-badge.sev-medium {
-  color: var(--amber);
-  background: rgba(239, 159, 39, 0.12);
-  border-color: var(--amber-dim);
-}
+  .severity-badge.sev-medium {
+    color: var(--amber);
+    background: rgba(239, 159, 39, 0.12);
+    border-color: var(--amber-dim);
+  }
 
-.severity-badge.sev-high {
-  color: var(--amber);
-  background: rgba(239, 159, 39, 0.2);
-  border-color: var(--amber-dim);
-}
+  .severity-badge.sev-high {
+    color: var(--amber);
+    background: rgba(239, 159, 39, 0.2);
+    border-color: var(--amber-dim);
+  }
 
-.severity-badge.sev-critical {
-  color: #ff6b6b;
-  background: rgba(255, 107, 107, 0.14);
-  border-color: #c23c3c;
-}
+  .severity-badge.sev-critical {
+    color: #ff6b6b;
+    background: rgba(255, 107, 107, 0.14);
+    border-color: #c23c3c;
+  }
 
-.tech-summary {
-  font-size: 12px;
-  color: var(--text-muted);
-  margin-bottom: 0.6rem;
-  padding-bottom: 0.6rem;
-  border-bottom: 1px solid var(--panel-border);
-}
+  .tech-summary {
+    font-size: 12px;
+    color: var(--text-muted);
+    margin-bottom: 0.6rem;
+    padding-bottom: 0.6rem;
+    border-bottom: 1px solid var(--panel-border);
+  }
 </style>
 </head>
 <body>
@@ -262,6 +286,12 @@
     </div>
     <div class="tech-summary" id="summary"></div>
     <div id="message">Waiting for first check&hellip;</div>
+
+    <div class="audio-briefing" id="audio-briefing">
+      <div class="audio-label">Line Producer Audio Briefing</div>
+      <audio id="alert-audio" controls preload="none"></audio>
+    </div>
+
     <div class="last-check" id="last-check"></div>
   </div>  
 
@@ -302,6 +332,8 @@ function render(data) {
   const severityBadge = document.getElementById('severity-badge');
   const summary = document.getElementById('summary');
   const message = document.getElementById('message');
+  const audioBriefing = document.getElementById('audio-briefing');
+  const alertAudio = document.getElementById('alert-audio');
   const lastCheck = document.getElementById('last-check');
 
   tally.className = 'tally';
@@ -331,6 +363,18 @@ function render(data) {
   summary.style.display = data.summary ? 'block' : 'none';
 
   message.textContent = data.message || 'No data yet.';
+
+  if (data.status === 'incident' && data.audio_url) {
+    audioBriefing.style.display = 'block';
+    if (alertAudio.dataset.url !== data.audio_url) {
+      alertAudio.src = data.audio_url;
+      alertAudio.dataset.url = data.audio_url;
+    }
+  } else {
+    audioBriefing.style.display = 'none';
+    alertAudio.pause();
+  }
+
   lastCheck.textContent = data.last_check ? 'Last checked: ' + data.last_check : '';
 }
 

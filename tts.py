@@ -1,7 +1,5 @@
-"""
-Converts text (the Line Producer's stakeholder message) into a spoken
-audio alert using Gemini TTS, saved as a WAV file.
-"""
+# Converts text (the Line Producer's stakeholder message) into a spoken
+# audio alert using Gemini TTS, saved as a WAV file.
 
 import os
 import wave
@@ -9,11 +7,8 @@ import wave
 from google import genai
 from google.genai import types
 
-
 def _save_wave(filename: str, pcm_data: bytes, channels=1, rate=24000, sample_width=2):
-    """Vertex AI's TTS output is raw PCM audio with no WAV header, so we
-    wrap it into a proper .wav file ourselves before it can be played.
-    """
+    # Gemini's TTS output is raw PCM audio with no WAV header, so we wrap it into a proper .wav file ourselves before it can be played.
     with wave.open(filename, "wb") as wf:
         wf.setnchannels(channels)
         wf.setsampwidth(sample_width)
@@ -22,13 +17,9 @@ def _save_wave(filename: str, pcm_data: bytes, channels=1, rate=24000, sample_wi
 
 
 def text_to_speech(text: str, output_path: str = "alert.wav", voice: str = "Kore") -> str:
-    """Generate a spoken audio alert from text, saved to output_path.
-    Returns the path on success.
-    """
+    # Generate a spoken audio alert from text, saved to output_path. Returns the path on success.
     client = genai.Client(
-        vertexai=True,
-        project=os.environ["GOOGLE_CLOUD_PROJECT"],
-        location=os.environ.get("GOOGLE_CLOUD_LOCATION", "us-central1"),
+        api_key=os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY"),
     )
 
     response = client.models.generate_content(

@@ -1,16 +1,14 @@
-"""
-Shared application state and background loops for the deployed service.
-
-This ports the core logic from simulator.py (synthetic data generation)
-and monitor.py (proactive health checks) into reusable async functions,
-so the same behavior runs as background tasks inside the deployed Cloud
-Run service - making the hosted URL self-contained, not dependent on
-anything running on a local machine.
-
-simulator.py and monitor.py remain as standalone scripts for local dev
-and testing - this isn't a replacement for those, it's the same logic
-adapted to run inside main.py's FastAPI app instead.
-"""
+# Shared application state and background loops for the deployed service.
+#
+# This ports the core logic from simulator.py (synthetic data generation)
+# and monitor.py (proactive health checks) into reusable async functions,
+# so the same behavior runs as background tasks inside the deployed Cloud
+# Run service - making the hosted URL self-contained, not dependent on
+# anything running on a local machine.
+#
+# simulator.py and monitor.py remain as standalone scripts for local dev
+# and testing - this isn't a replacement for those, it's the same logic
+# adapted to run inside main.py's FastAPI app instead.
 
 import asyncio
 import os
@@ -23,7 +21,12 @@ import requests
 from google.adk.runners import InMemoryRunner
 from google.genai import types as genai_types
 
-from backlot_ops_agent.agent import root_agent
+from backlot_ops_agent.agent import (
+    root_agent,
+    query_render_farm_metric,
+    query_render_farm_logs,
+)
+from tts import text_to_speech
 
 METRICS_URL = os.environ["GRAFANA_METRICS_URL"].rstrip("/")
 METRICS_USERNAME = os.environ["GRAFANA_METRICS_USERNAME"]
@@ -35,15 +38,14 @@ METRICS_PUSH_URL = f"{METRICS_URL}/api/v1/push/influx/write"
 SEVERITY_RE = re.compile(r"SEVERITY:\s*(\w+)", re.IGNORECASE)
 MESSAGE_RE = re.compile(r"MESSAGE:\s*(.+)", re.IGNORECASE | re.DOTALL)
 
-CHECK_INTERVAL_SECONDS = 180
+CHECK_INTERVAL_SECONDS = 60
 MAX_HISTORY = 20
 
+# Split the agent's raw incident text into a severity label, a short
+# technical summary, and the line producer's stakeholder-facing message,
+# so the frontend can render them as separate elements instead of one
+# unbroken paragraph.
 def parse_incident_text(text: str) -> dict:
-    """Split the agent's raw incident text into a severity label, a short
-    technical summary, and the line producer's stakeholder-facing message,
-    so the frontend can render them as separate elements instead of one
-    unbroken paragraph.
-    """
     severity_match = SEVERITY_RE.search(text)
     message_match = MESSAGE_RE.search(text)
 
@@ -56,11 +58,10 @@ def parse_incident_text(text: str) -> dict:
 
     return {"severity": severity, "summary": summary, "message": message}
 
+# In-memory state shared between the background loops and the web dashboard.
+# Note: For a production deployment with multiple Cloud Run instances,
+# this should be moved to Redis or Firestore.
 class AppState:
-    """In-memory state shared between the background loops and the web dashboard.
-       Note: For a production deployment with multiple Cloud Run instances, 
-       this should be moved to Redis or Firestore.
-    """
 
     def __init__(self):
         self.status = "starting"
@@ -70,6 +71,7 @@ class AppState:
         self.last_check = None
         self.alert_history = []
         self.force_incident_flag = False
+        self.audio_url = None
 
     def request_incident(self):
         self.force_incident_flag = True
@@ -90,11 +92,24 @@ class AppState:
                 "summary": parsed["summary"],
                 "message": parsed["message"],
             })
+            self.audio_url = None
+            if parsed["message"]:
+                asyncio.create_task(self._generate_alert_audio(parsed["message"], now))
             self.alert_history = self.alert_history[-MAX_HISTORY:]
         else:
             self.last_severity = None
             self.last_summary = ""
             self.last_message = raw_text
+            self.audio_url = None
+
+    async def _generate_alert_audio(self, message: str, timestamp: str):
+        try:
+            await asyncio.to_thread(text_to_speech, message, "static/latest_alert.wav")
+            # Append timestamp query param so the browser never plays a cached old alert
+            self.audio_url = f"/latest_alert.wav?t={int(time.time())}"
+            print("[tts] Generated new spoken alert audio")
+        except Exception as e:
+            print(f"[tts] Failed to generate audio: {e}")
 
 
 state = AppState()
@@ -148,12 +163,12 @@ def _simulator_tick():
 
     if state.force_incident_flag and not _incident_active:
         _incident_active = True
-        _incident_ticks_remaining = random.randint(2, 3)
+        _incident_ticks_remaining = 5
         state.force_incident_flag = False
         _send_log("error", "Render node render01 reporting elevated job failures")
 
     if _incident_active:
-        sim_data["cpu_percent"] = min(98, sim_data["cpu_percent"] + random.uniform(5, 12))
+        sim_data["cpu_percent"] = min(98, sim_data["cpu_percent"] + random.uniform(12, 18))
         sim_data["queue_depth"] += random.randint(1, 3)
         sim_data["encode_fps"] = max(10, sim_data["encode_fps"] - random.uniform(3, 8))
         if random.random() < 0.6:
@@ -270,7 +285,7 @@ async def handle_webhook_alert(alert_payload: dict):
 async def run_simulator_loop():
     while True:
         try:
-            _simulator_tick()
+            await asyncio.to_thread(_simulator_tick)
         except Exception as e:
             print(f"[simulator] error: {e}")
         await asyncio.sleep(15)
@@ -285,7 +300,7 @@ CHECK_PROMPT = (
     "- Any ERROR level log entries in the last few minutes count as an incident.\n"
     "- Queue depth alone, regardless of the number, is NOT an incident - "
     "jobs waiting in a queue is normal operation, not a problem.\n"
-    "- Moderate CPU usage (below 90%) with no error logs is healthy, "
+    "- Moderate CPU usage (below 80%) with no error logs is healthy, "
     "even if it seems busy.\n\n"
     "If none of the incident criteria above are met, reply with only the "
     "single word HEALTHY and nothing else - do not add commentary or "
@@ -306,40 +321,65 @@ async def _check_once(runner: InMemoryRunner) -> str:
                 final_text = event.content.parts[0].text or ""
         return final_text.strip()
 
+# Zero-cost Python pre-check against Grafana so Gemini is only called
+# when metrics/logs breach thresholds or an active incident needs clearing.
+async def _needs_agent_investigation() -> bool:
+    if state.status == "incident":
+        return True
+
+    cpu_res, log_res = await asyncio.gather(
+        query_render_farm_metric("render_farm_cpu_percent"),
+        query_render_farm_logs('{job="render-farm", level="error"}'),
+    )
+
+    if "[error]" in log_res.lower():
+        return True
+
+    for line in cpu_res.splitlines():
+        if "->" in line:
+            try:
+                val = float(line.split("->")[-1].strip())
+                if val > 80.0:
+                    return True
+            except ValueError:
+                pass
+
+    return False
+
+
 async def run_monitor_loop():
     runner = InMemoryRunner(agent=root_agent)
 
-    # Warm-up routine: The initial MCP tool connection can sometimes take a few 
-    # seconds to initialize. We ping it a few times to ensure the pipe is open 
-    # before starting the real monitoring cycle.
-    warm_up_succeeded = False
-    for attempt in range(1, 9):
-        try:
-            result = await _check_once(runner)
-            result_lower = result.lower()
-            
-            # Check for the specific error strings the LLM returns on cold-start
-            if "unable to retrieve" in result_lower or "issue connecting" in result_lower:
-                print(f"[monitor] warm-up attempt {attempt} failed (tool error string returned)")
-                await asyncio.sleep(5)
-                continue
-                
-            print(f"[monitor] warm-up check succeeded (attempt {attempt})")
-            warm_up_succeeded = True
-            break
-        except Exception as e:
-            print(f"[monitor] warm-up attempt {attempt} crashed: {e}")
-            await asyncio.sleep(5)
-
-    if not warm_up_succeeded:
-        print("[monitor] warm-up never succeeded after 8 attempts, continuing anyway")
+    # Run one initial check on startup so the dashboard transitions out of "starting"
+    try:
+        result = await _check_once(runner)
+        print(f"[monitor] initial check replied: {result}")
+        result_upper = result.upper()
+        if "INCIDENT:" in result_upper or "SEVERITY:" in result_upper:
+            state.record_check("incident", result)
+        else:
+            state.record_check("healthy", result)
+    except Exception as e:
+        print(f"[monitor] initial check failed: {e}")
 
     while True:
+        await asyncio.sleep(CHECK_INTERVAL_SECONDS)
+
+        try:
+            should_investigate = await _needs_agent_investigation()
+        except Exception as e:
+            print(f"[monitor] pre-check error: {e}")
+            continue
+
+        if not should_investigate:
+            state.last_check = datetime.now(timezone.utc).isoformat()
+            print("[monitor] pre-check healthy (0 LLM calls)")
+            continue
+
         try:
             result = await _check_once(runner)
         except Exception as e:
             state.record_check("error", str(e))
-            await asyncio.sleep(CHECK_INTERVAL_SECONDS)
             continue
 
         print(f"\n[monitor] Agent replied: {result}\n")
@@ -354,5 +394,3 @@ async def run_monitor_loop():
                 state.record_check("incident", result)
             else:
                 state.record_check("healthy", result)
-
-        await asyncio.sleep(CHECK_INTERVAL_SECONDS)
