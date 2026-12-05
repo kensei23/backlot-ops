@@ -40,6 +40,7 @@ MESSAGE_RE = re.compile(r"MESSAGE:\s*(.+)", re.IGNORECASE | re.DOTALL)
 
 CHECK_INTERVAL_SECONDS = 60
 MAX_HISTORY = 20
+SEVERITY_RANK = {"Low": 1, "Medium": 2, "High": 3, "Critical": 4}
 
 # Split the agent's raw incident text into a severity label, a short
 # technical summary, and the line producer's stakeholder-facing message,
@@ -72,30 +73,43 @@ class AppState:
         self.alert_history = []
         self.force_incident_flag = False
         self.audio_url = None
+        self._tasks = set() 
 
     def request_incident(self):
         self.force_incident_flag = True
 
     def record_check(self, status: str, raw_text: str):
         now = datetime.now(timezone.utc).isoformat()
+        was_incident = self.status == "incident"
         self.status = status
         self.last_check = now
 
         if status == "incident":
             parsed = parse_incident_text(raw_text)
+            prev_severity = self.last_severity
             self.last_severity = parsed["severity"]
             self.last_summary = parsed["summary"]
             self.last_message = parsed["message"]
+
+            # same incident still ongoing: only re-announce if severity went up
+            if was_incident:
+                new_rank = SEVERITY_RANK.get(parsed["severity"], 0)
+                old_rank = SEVERITY_RANK.get(prev_severity, 0)
+                if new_rank <= old_rank:
+                    return
+
             self.alert_history.append({
                 "timestamp": now,
                 "severity": parsed["severity"],
                 "summary": parsed["summary"],
                 "message": parsed["message"],
             })
+            self.alert_history = self.alert_history[-MAX_HISTORY:]
             self.audio_url = None
             if parsed["message"]:
-                asyncio.create_task(self._generate_alert_audio(parsed["message"], now))
-            self.alert_history = self.alert_history[-MAX_HISTORY:]
+                task = asyncio.create_task(self._generate_alert_audio(parsed["message"], now))
+                self._tasks.add(task)
+                task.add_done_callback(self._tasks.discard)
         else:
             self.last_severity = None
             self.last_summary = ""
@@ -372,7 +386,11 @@ async def run_monitor_loop():
             continue
 
         if not should_investigate:
-            state.last_check = datetime.now(timezone.utc).isoformat()
+            if state.status != "healthy":
+                # recovers from error / connectivity_issue states, otherwise they never clear
+                state.record_check("healthy", "HEALTHY")
+            else:
+                state.last_check = datetime.now(timezone.utc).isoformat()
             print("[monitor] pre-check healthy (0 LLM calls)")
             continue
 

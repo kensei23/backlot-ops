@@ -31,6 +31,8 @@ async def lifespan(app: FastAPI):
     mon_task.cancel()
 
 GRAFANA_WEBHOOK_SECRET = os.environ.get("GRAFANA_WEBHOOK_SECRET")
+if not GRAFANA_WEBHOOK_SECRET:
+    raise RuntimeError("GRAFANA_WEBHOOK_SECRET must be set, refusing to start with an open webhook")
 
 limiter = Limiter(key_func=get_remote_address)
 
@@ -80,22 +82,23 @@ async def trigger_incident(request: Request):
 background_tasks = set()
 @app.post("/api/grafana-webhook")
 async def grafana_webhook(request: Request):
-    if GRAFANA_WEBHOOK_SECRET:
-        auth_header = request.headers.get("Authorization", "")
-        expected = f"Bearer {GRAFANA_WEBHOOK_SECRET}"
-        if not hmac.compare_digest(auth_header, expected):
-            raise HTTPException(status_code=401, detail="Invalid webhook secret")
+    auth_header = request.headers.get("Authorization", "")
+    expected = f"Bearer {GRAFANA_WEBHOOK_SECRET}"
+    # encode to bytes so non-ascii headers don't make compare_digest throw
+    if not hmac.compare_digest(auth_header.encode(), expected.encode()):
+        raise HTTPException(status_code=401, detail="Invalid webhook secret")
 
-    payload = await request.json()
+    try:
+        payload = await request.json()
+    except Exception:
+        raise HTTPException(status_code=400, detail="Invalid JSON body")
+
     task = asyncio.create_task(shared_state.handle_webhook_alert(payload))
     background_tasks.add(task)
     task.add_done_callback(background_tasks.discard)
     return {"received": True}
 
-# Dashboard frontend - mounted last so it doesn't shadow the API routes
-# above or ADK's own agent routes.
 app.mount("/", StaticFiles(directory="static", html=True), name="static")
-
 
 if __name__ == "__main__":
     import uvicorn

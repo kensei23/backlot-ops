@@ -29,3 +29,29 @@ python -m venv venv
 source venv/bin/activate  # Windows: venv\Scripts\activate
 pip install -r requirements.txt
 cp .env.example .env
+```
+
+**3. Configure**
+
+Fill in `.env` with your Gemini key and Grafana Cloud credentials (see the comments in `.env.example` for where to find each value).
+
+**4. Run**
+```bash
+python main.py
+```
+Open http://localhost:8080. `main.py` starts the simulator and the monitor loop itself, so don't run `simulator.py` or `monitor.py` alongside it, or you'll push duplicate metrics. Use the **Trigger test incident** button on the dashboard to see the full flow.
+
+**5. Grafana webhook (optional)**
+
+Create a contact point of type Webhook pointing at `https://<your-host>/api/grafana-webhook`, with the Authorization header set to `Bearer <GRAFANA_WEBHOOK_SECRET>`.
+
+## ☁️ Deployment notes
+
+Set the same environment variables on the service. Incident state is held in memory, and each instance runs its own simulator, so run a single instance (`--max-instances 1` on Cloud Run).
+````
+
+## Quick test after all of it
+
+Run `python main.py`, press **Trigger test incident** once, and check the history log. It should show exactly one entry for the incident, not two or three, and only one annotation should appear on the Grafana dashboard.
+
+Next I can go through the "fragile" list (import order, rate limiting behind Cloud Run, the pre-check blind spot) whenever you're ready.

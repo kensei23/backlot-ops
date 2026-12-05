@@ -18,8 +18,11 @@ GRAFANA_SERVICE_ACCOUNT_TOKEN = os.environ["GRAFANA_SERVICE_ACCOUNT_TOKEN"]
 
 # Real datasource UIDs for this stack, found via the Grafana API.
 # Note these are short ("grafanacloud-prom"), not the longer display name.
-PROMETHEUS_DATASOURCE_UID = "grafanacloud-prom"
-LOKI_DATASOURCE_UID = "grafanacloud-logs"
+PROMETHEUS_DATASOURCE_UID = os.environ.get("PROMETHEUS_DATASOURCE_UID", "grafanacloud-prom")
+LOKI_DATASOURCE_UID = os.environ.get("LOKI_DATASOURCE_UID", "grafanacloud-logs")
+
+_last_annotation_time = 0.0
+ANNOTATION_COOLDOWN_SECONDS = 180
 
 GRAFANA_HEADERS = {
     "Authorization": f"Bearer {GRAFANA_SERVICE_ACCOUNT_TOKEN}",
@@ -73,14 +76,14 @@ async def query_render_farm_logs(logql_expression: str) -> str:
     def _fetch_logs():
         url = f"{GRAFANA_STACK_URL}/api/datasources/proxy/uid/{LOKI_DATASOURCE_UID}/loki/api/v1/query_range"
         now_ns = int(time.time() * 1_000_000_000)
-        three_mins_ago_ns = now_ns - (120 * 1_000_000_000)
+        window_start_ns = now_ns - (120 * 1_000_000_000)
 
         resp = requests.get(
             url,
             headers=GRAFANA_HEADERS,
             params={
                 "query": logql_expression,
-                "start": str(three_mins_ago_ns),
+                "start": str(window_start_ns),
                 "end": str(now_ns),
                 "limit": 50,
             },
@@ -112,7 +115,12 @@ async def create_grafana_annotation(message: str) -> str:
     Args:
         message: A short, plain English description of the incident to display on the graph.
     """
-    # Run the blocking requests call in a background thread so it doesn't freeze FastAPI
+    global _last_annotation_time
+
+    # monitor re-checks every 60s while an incident is active, so don't spam the dashboard
+    if time.time() - _last_annotation_time < ANNOTATION_COOLDOWN_SECONDS:
+        return "Annotation skipped - one was already created for this incident."
+
     def _post_annotation():
         url = f"{GRAFANA_STACK_URL}/api/annotations"
         payload = {
@@ -125,6 +133,7 @@ async def create_grafana_annotation(message: str) -> str:
 
     try:
         await asyncio.to_thread(_post_annotation)
+        _last_annotation_time = time.time()
         return "Successfully created Grafana annotation."
     except Exception as e:
         return f"Failed to create annotation: {e}"
